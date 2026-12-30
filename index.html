@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 John Beimfohr. All rights reserved. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Note Sorter — shows its work</title>
+  <style>
+    :root { --bg:#f6f3ee; --ink:#1d1a16; --muted:#5e584f; --card:#fff; --line:#ddd4c6; --accent:#1f4e79; --ok:#2d6a4f; --fail:#9b2226; --wait:#9a6b12; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: ui-sans-serif, system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+    header, main { padding: 1rem 1.2rem; }
+    h1 { margin:0 0 0.3rem; }
+    .muted { color:var(--muted); }
+    .layout { display:grid; grid-template-columns: 1fr 1fr; gap:1rem; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:1rem; }
+    textarea { width:100%; min-height:160px; border:1px solid var(--line); border-radius:8px; padding:0.6rem; font:inherit; }
+    button { border:0; border-radius:8px; padding:0.55rem 0.8rem; background:var(--accent); color:#fff; cursor:pointer; }
+    button.secondary { background:#e8e1d6; color:var(--ink); }
+    .steps { display:flex; flex-direction:column; gap:0.55rem; }
+    .step { border:1px solid var(--line); border-radius:10px; padding:0.65rem 0.75rem; background:#fbf9f6; }
+    .step.active { outline:2px solid var(--accent); }
+    .step.ok { border-color:#b7d7c5; }
+    .step.fail { border-color:#e3b6b8; background:#fff5f5; }
+    .layer { font-size:0.72rem; letter-spacing:0.08em; text-transform:uppercase; color:var(--muted); }
+    .status { font-weight:600; }
+    .ok { color:var(--ok); } .fail { color:var(--fail); } .wait { color:var(--wait); }
+    .replay { display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center; margin:0.6rem 0; }
+    ul { margin:0.4rem 0 0; padding-left:1.1rem; }
+    @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Note Sorter</h1>
+    <p class="muted">Turns messy meeting notes into owners, dates, and open questions, then shows each step of the run.</p>
+  </header>
+  <main class="layout">
+    <section class="card">
+      <h2>Notes in</h2>
+      <textarea id="notes">Standup 12 Mar — Lantern & Loaf
+Sam will restock oat milk by Friday.
+Need a decision on Saturday hours. No owner yet.
+Priya: print the new pastry board tonight.
+Ask: did the card reader get fixed?</textarea>
+      <p>
+        <button id="runBtn">Sort notes</button>
+        <button class="secondary" id="failBtn">Run with empty notes</button>
+      </p>
+      <h3>Saved result</h3>
+      <div id="result" class="muted">No saved run yet.</div>
+    </section>
+    <section class="card">
+      <h2>How it works</h2>
+      <p class="muted">The diagram records the real run. Replay slows the same events; it does not add delays to the original work.</p>
+      <div class="replay">
+        <button id="replayBtn" disabled>Replay last run</button>
+        <label>Speed <input id="speed" type="range" min="0.4" max="2" step="0.2" value="1"></label>
+      </div>
+      <div class="steps" id="diagram"></div>
+    </section>
+  </main>
+  <script>
+    const STEPS = [
+      { id: "page-read", layer: "Page", title: "Read the notes from the form" },
+      { id: "server-validate", layer: "Server", title: "Check that notes are not empty" },
+      { id: "server-parse", layer: "Server", title: "Split lines and find tasks, owners, and questions" },
+      { id: "db-save", layer: "Database", title: "Save the structured result in this browser" },
+      { id: "page-show", layer: "Page", title: "Show the sorted list" }
+    ];
+    const STORE = "note-sorter-db";
+    const RUNS = "note-sorter-runs";
+    let lastEvents = [];
+
+    function loadDb() {
+      try { return JSON.parse(localStorage.getItem(STORE)); } catch (e) { return null; }
+    }
+    function saveDb(data) { localStorage.setItem(STORE, JSON.stringify(data)); }
+    function saveRun(events) { localStorage.setItem(RUNS, JSON.stringify(events)); }
+    function loadRun() {
+      try { return JSON.parse(localStorage.getItem(RUNS)) || []; } catch (e) { return []; }
+    }
+
+    function renderDiagram(events, highlightId) {
+      const box = document.getElementById("diagram");
+      box.innerHTML = "";
+      STEPS.forEach(step => {
+        const evs = events.filter(e => e.step === step.id);
+        const last = evs[evs.length - 1];
+        const div = document.createElement("div");
+        div.className = "step" + (highlightId === step.id ? " active" : "") + (last && last.status === "ok" ? " ok" : "") + (last && last.status === "fail" ? " fail" : "");
+        const status = last ? last.status : "waiting";
+        const detail = last ? last.detail : "Not started";
+        const ms = last && last.ms != null ? " · " + last.ms + " ms" : "";
+        div.innerHTML = `<div class="layer">${step.layer}</div><div>${step.title}</div><div class="status ${status === "ok" ? "ok" : status === "fail" ? "fail" : "wait"}">${status}${ms}</div><div class="muted">${detail}</div>`;
+        box.append(div);
+      });
+    }
+
+    function showResult(data) {
+      const el = document.getElementById("result");
+      if (!data) { el.textContent = "No saved run yet."; return; }
+      if (data.error) { el.innerHTML = `<p class="fail">${data.error}</p>`; return; }
+      el.innerHTML = `<p><strong>Tasks</strong></p><ul>${data.tasks.map(t => `<li>${t}</li>`).join("")}</ul>
+        <p><strong>Open questions</strong></p><ul>${data.questions.map(t => `<li>${t}</li>`).join("") || "<li>None found</li>"}</ul>`;
+    }
+
+    async function serverHandle(notes) {
+      const events = [];
+      const t0 = performance.now();
+      const mark = (step, status, detail) => events.push({ step, status, detail, ms: Math.round(performance.now() - t0), t: Date.now() });
+
+      mark("page-read", "ok", notes ? notes.length + " characters received" : "Form was empty");
+      if (!notes.trim()) {
+        mark("server-validate", "fail", "Empty notes. The run stopped and nothing new was saved.");
+        return { events, result: { error: "Add notes before sorting. The previous saved result was left as it was." } };
+      }
+      mark("server-validate", "ok", "Notes are present");
+      const lines = notes.split(/\n+/).map(s => s.trim()).filter(Boolean);
+      const tasks = [];
+      const questions = [];
+      lines.forEach(line => {
+        if (/\?$/.test(line) || /^ask:/i.test(line) || /need a decision/i.test(line)) questions.push(line);
+        else if (/\b(will|print|restock|send|call|by Friday|tonight)\b/i.test(line)) tasks.push(line);
+      });
+      mark("server-parse", "ok", tasks.length + " tasks and " + questions.length + " questions found");
+      const result = { tasks, questions, savedAt: new Date().toISOString() };
+      try {
+        saveDb(result);
+        mark("db-save", "ok", "Result written to local storage");
+      } catch (err) {
+        mark("db-save", "fail", "Could not save: " + err.message);
+        return { events, result: { error: "The list was sorted but could not be saved." } };
+      }
+      mark("page-show", "ok", "Sorted list rendered");
+      return { events, result };
+    }
+
+    async function run(notes) {
+      const { events, result } = await serverHandle(notes);
+      lastEvents = events;
+      saveRun(events);
+      renderDiagram(events);
+      showResult(result.error ? result : loadDb());
+      document.getElementById("replayBtn").disabled = false;
+    }
+
+    document.getElementById("runBtn").onclick = () => run(document.getElementById("notes").value);
+    document.getElementById("failBtn").onclick = () => run("   ");
+    document.getElementById("replayBtn").onclick = async () => {
+      const events = lastEvents.length ? lastEvents : loadRun();
+      const speed = Number(document.getElementById("speed").value) || 1;
+      renderDiagram([]);
+      for (let i = 0; i < events.length; i++) {
+        const slice = events.slice(0, i + 1);
+        renderDiagram(slice, events[i].step);
+        const wait = i === 0 ? 350 : Math.max(250, (events[i].ms - events[i-1].ms) / speed + 400 / speed);
+        await new Promise(r => setTimeout(r, wait));
+      }
+    };
+
+    lastEvents = loadRun();
+    renderDiagram(lastEvents);
+    showResult(loadDb());
+    if (lastEvents.length) document.getElementById("replayBtn").disabled = false;
+  </script>
+</body>
+</html>
